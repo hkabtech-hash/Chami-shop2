@@ -9,19 +9,27 @@
   const money = n => new Intl.NumberFormat('fr-DZ').format(Number(n) || 0) + ' دج';
   const escapeHtml = s => String(s ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
   const authHeaders = () => ({ apikey:C.SUPABASE_ANON_KEY, Authorization:`Bearer ${token}` });
+
+  // Handles empty responses (including 204) safely instead of trying to parse them as JSON.
   async function api(path, options={}) {
     const response = await fetch(C.SUPABASE_URL + path, {
       ...options,
       headers: {...authHeaders(), 'Content-Type':'application/json', ...(options.headers || {})}
     });
+    const body = await response.text();
     if (!response.ok) {
-      let message = await response.text();
-      try { message = JSON.parse(message).message || JSON.parse(message).hint || message; } catch {}
+      let message = body;
+      try {
+        const parsed = JSON.parse(body);
+        message = parsed.message || parsed.hint || parsed.details || body;
+      } catch {}
       throw new Error(message || `HTTP ${response.status}`);
     }
-    if (response.status === 204) return null;
-    return response.json();
+    if (!body || response.status === 204) return null;
+    try { return JSON.parse(body); }
+    catch { throw new Error('استجابة غير متوقعة من الخادم.'); }
   }
+
   function message(text, error=false) {
     $('globalMessage').textContent = text;
     $('globalMessage').style.color = error ? 'var(--red)' : 'var(--green)';
@@ -49,9 +57,8 @@
       const data = await r.json();
       if (!r.ok) throw new Error(data.msg || data.message || 'البريد الإلكتروني أو كلمة المرور غير صحيحة.');
       token = data.access_token; currentUser = data.user;
-      // Verify this account is explicitly registered as a store administrator.
       const admins = await api(`/rest/v1/store_admins?select=user_id&user_id=eq.${encodeURIComponent(currentUser.id)}`);
-      if (!admins.length) throw new Error('هذا الحساب غير مضاف كمسؤول للمتجر. أضف UUID في جدول store_admins داخل Supabase.');
+      if (!admins || !admins.length) throw new Error('هذا الحساب غير مضاف كمسؤول للمتجر. أضف UUID في جدول store_admins داخل Supabase.');
       $('loginScreen').hidden = true; $('appShell').hidden = false;
       $('adminEmail').textContent = currentUser.email || 'المسؤول';
       await refreshAll();
@@ -151,7 +158,7 @@
         const safeName = file.name.replace(/[^a-zA-Z0-9._-]/g,'_');
         const path = `${currentUser.id}/${Date.now()}-${safeName}`;
         const upload = await fetch(`${C.SUPABASE_URL}/storage/v1/object/products/${path}`, {
-          method:'POST', headers:{...authHeaders(),'Content-Type':file.type,'x-upsert':'true'}, body:file
+          method:'POST', headers:{...authHeaders(),'Content-Type':file.type || 'application/octet-stream','x-upsert':'true'}, body:file
         });
         if (!upload.ok) throw new Error(await upload.text());
         image_url = `${C.SUPABASE_URL}/storage/v1/object/public/products/${path}`;
